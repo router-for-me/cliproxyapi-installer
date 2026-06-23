@@ -529,9 +529,13 @@ restore_config() {
     fi
 }
 
-# Check if systemd service is running
+# Check if systemd service is running (falls back to pgrep when systemd unavailable)
 is_service_running() {
-    systemctl --user is-active --quiet cliproxyapi.service 2>/dev/null
+    if systemctl --user is-active --quiet cliproxyapi.service 2>/dev/null; then
+        return 0
+    fi
+    # Fallback: check if process is running directly
+    pgrep -f "cli-proxy-api" >/dev/null 2>&1
 }
 
 # Check if any CLIProxyAPI processes are running
@@ -587,31 +591,50 @@ stop_service() {
     fi
 }
 
-# Start systemd service
+# Start systemd service (falls back to direct process start when systemd unavailable)
 start_service() {
     log_info "Starting CLIProxyAPI service..."
-    systemctl --user start cliproxyapi.service
-    
-    # Wait a moment and check if it started successfully
-    sleep 2
-    if is_service_running; then
-        log_success "Service started successfully"
+    if systemctl --user start cliproxyapi.service 2>/dev/null; then
+        sleep 2
+        if is_cliproxyapi_running; then
+            log_success "Service started successfully"
+        else
+            log_warning "Service may not have started properly. Check with: systemctl --user status cliproxyapi.service"
+        fi
     else
-        log_warning "Service may not have started properly. Check with: systemctl --user status cliproxyapi.service"
+        # Fallback: start directly when systemd is unavailable (e.g. cron/1panel tasks)
+        log_warning "systemd unavailable, starting CLIProxyAPI directly..."
+        nohup "${INSTALL_DIR}/cli-proxy-api" > "${INSTALL_DIR}/logs/nohup.log" 2>&1 &
+        sleep 2
+        if is_cliproxyapi_running; then
+            log_success "CLIProxyAPI started directly (PID: $(pgrep -f 'cli-proxy-api' | head -1))"
+        else
+            log_error "Failed to start CLIProxyAPI"
+        fi
     fi
 }
 
-# Restart systemd service
+# Restart systemd service (falls back to direct process restart when systemd unavailable)
 restart_service() {
     log_info "Restarting CLIProxyAPI service..."
-    systemctl --user restart cliproxyapi.service
-    
-    # Wait a moment and check if it started successfully
-    sleep 2
-    if is_service_running; then
-        log_success "Service restarted successfully"
+    if systemctl --user restart cliproxyapi.service 2>/dev/null; then
+        sleep 2
+        if is_cliproxyapi_running; then
+            log_success "Service restarted successfully"
+        else
+            log_warning "Service may not have started properly. Check with: systemctl --user status cliproxyapi.service"
+        fi
     else
-        log_warning "Service may not have started properly. Check with: systemctl --user status cliproxyapi.service"
+        # Fallback: restart directly when systemd is unavailable (e.g. cron/1panel tasks)
+        log_warning "systemd unavailable, restarting CLIProxyAPI directly..."
+        stop_cliproxyapi_processes
+        nohup "${INSTALL_DIR}/cli-proxy-api" > "${INSTALL_DIR}/logs/nohup.log" 2>&1 &
+        sleep 2
+        if is_cliproxyapi_running; then
+            log_success "CLIProxyAPI restarted directly (PID: $(pgrep -f 'cli-proxy-api' | head -1))"
+        else
+            log_error "Failed to restart CLIProxyAPI"
+        fi
     fi
 }
 
