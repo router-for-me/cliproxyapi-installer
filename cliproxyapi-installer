@@ -212,8 +212,13 @@ check_api_keys() {
         return 1
     fi
 
-    # Check if api-keys section exists and has non-empty values that look like real API keys
+    # Check if an api-keys section has values that look like real API keys,
+    # in either the legacy top-level layout or the v8 access.api-keys layout.
     if grep -A 10 "^api-keys:" "$config_file" | grep -v "^#" | grep -v "^api-keys:" | grep -q '"sk-[^"]*"'; then
+        return 0
+    fi
+    if grep -A 10 "^access:" "$config_file" | grep -v "^#" | grep -qE "^[[:space:]]+api-keys:" && \
+       grep -A 12 "^access:" "$config_file" | grep -v "^#" | grep -q '"sk-[^"]*"'; then
         return 0
     fi
 
@@ -278,7 +283,7 @@ show_quick_start() {
 
     if check_api_keys; then
         echo -e "${BLUE}Your API keys:${NC}"
-        grep -A 10 "^api-keys:" "${install_dir}/config.yaml" | grep -v "^#" | head -10
+        grep -A 10 -E "^(api-keys:|[[:space:]]*api-keys:)" "${install_dir}/config.yaml" | grep -v "^#" | head -10
         echo
     fi
 
@@ -1091,7 +1096,7 @@ main() {
                     echo -e "✅ Status: ${GREEN}Ready to run${NC}"
                     echo
                     echo -e "${BLUE}Current API keys in config.yaml:${NC}"
-                    grep -A 10 "^api-keys:" "${INSTALL_DIR}/config.yaml" | grep -v "^#" | head -10
+                    grep -A 10 -E "^(api-keys:|[[:space:]]*api-keys:)" "${INSTALL_DIR}/config.yaml" | grep -v "^#" | head -10
                     echo
                     echo -e "${BLUE}You can now start CLIProxyAPI:${NC}"
                     echo -e "  ${CYAN}cd ${INSTALL_DIR}${NC}"
