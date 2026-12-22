@@ -363,7 +363,7 @@ is_musl_system() {
 
 # Select the Linux release asset variant for this host.
 detect_linux_asset_variant() {
-    if is_openwrt_system || is_musl_system; then
+    if [[ ${1:-} == no-plugin ]] || is_openwrt_system || is_musl_system; then
         echo "no-plugin"
     else
         echo "default"
@@ -640,6 +640,7 @@ ExecStart=$install_dir/cli-proxy-api
 Restart=always
 RestartSec=10
 Environment=HOME=$HOME
+${2:+Environment=GOMEMLIMIT=$2}
 
 [Install]
 WantedBy=default.target
@@ -809,6 +810,16 @@ make_executable() {
     fi
 }
 
+normalize_memory_limit() {
+    local value=${1,,}
+    # The byte count must fit in Go's signed 64-bit memory limit.
+    [[ $value =~ ^([1-9][0-9]{0,12})([mg])(ib|b)?$ ]] || return 1
+    case ${BASH_REMATCH[2]} in
+        m) (( BASH_REMATCH[1] < (1 << 43) )) && echo "${BASH_REMATCH[1]}MiB" ;;
+        g) (( BASH_REMATCH[1] < (1 << 33) )) && echo "${BASH_REMATCH[1]}GiB" ;;
+    esac
+}
+
 # Main installation function
 install_cliproxyapi() {
     local current_version
@@ -817,10 +828,13 @@ install_cliproxyapi() {
     current_asset_variant=$(get_current_asset_variant)
     local is_upgrade=false
     local service_was_running=false
+    local current_limit="" variant="" limit option
     
     if [[ "$current_version" != "none" ]]; then
         log_info "Current CLIProxyAPI version: $current_version"
         is_upgrade=true
+        variant=$current_asset_variant
+        current_limit=$(sed -n 's/^Environment=GOMEMLIMIT=//p' "$HOME/.config/systemd/user/cliproxyapi.service" 2>/dev/null || true)
         
         # Check if service is running before upgrade
         if is_service_running; then
@@ -831,6 +845,22 @@ install_cliproxyapi() {
         log_info "CLIProxyAPI not installed, performing fresh installation"
     fi
     
+    limit=${current_limit:-off}
+    for option in "$@"; do
+        case "$option" in
+            --no-plugin) variant=no-plugin ;;
+            --auto-plugin) variant=auto ;;
+            --gomemlimit=*) limit=${option#*=} ;;
+            *) log_error "Unknown option: $option"; exit 1 ;;
+        esac
+    done
+    if [[ $limit == off ]]; then
+        limit=""
+    elif ! limit=$(normalize_memory_limit "$limit"); then
+        log_error "Invalid GOMEMLIMIT. Use --gomemlimit=400MiB, 1GiB or off."
+        exit 1
+    fi
+
     # Check dependencies
     check_dependencies
     
@@ -840,7 +870,7 @@ install_cliproxyapi() {
     log_step "Detected platform: $os_arch"
 
     local asset_variant
-    asset_variant=$(detect_linux_asset_variant)
+    asset_variant=$(detect_linux_asset_variant "$variant")
     if [[ "$asset_variant" == "no-plugin" ]]; then
         log_step "Selected asset variant: no-plugin (portable Linux build, dynamic library plugins disabled)"
     else
@@ -863,6 +893,11 @@ install_cliproxyapi() {
     
     # Check if already up to date
     if [[ "$is_upgrade" == true && "$current_version" == "$version" && "$current_asset_variant" == "$asset_variant" ]]; then
+        # A limit change does not require downloading the binary again.
+        if [[ "$current_limit" != "$limit" ]]; then
+            create_systemd_service "$INSTALL_DIR" "$limit"
+            if [[ "$service_was_running" == true ]]; then restart_service; fi
+        fi
         log_success "CLIProxyAPI is already up to date (version $version)"
         return
     fi
@@ -911,7 +946,7 @@ install_cliproxyapi() {
     chmod +x "${INSTALL_DIR}/cli-proxy-api"
     
     # Create/update systemd service file
-    create_systemd_service "$INSTALL_DIR"
+    create_systemd_service "$INSTALL_DIR" "$limit"
     
     # Write version file
     write_version_file "$INSTALL_DIR" "$version"
@@ -1064,8 +1099,9 @@ trap cleanup EXIT
 # Main script logic
 main() {
     case "${1:-install}" in
-        "install"|"upgrade")
-            install_cliproxyapi
+        "install"|"upgrade"|--no-plugin|--auto-plugin|--gomemlimit=*)
+            if [[ ${1:-} == install || ${1:-} == upgrade ]]; then shift; fi
+            install_cliproxyapi "$@"
             ;;
         "status")
             show_status
@@ -1146,6 +1182,13 @@ Commands:
   uninstall          Remove CLIProxyAPI completely
   -h, --help         Show this help message
 
+Install and upgrade options (omit to keep the installed no-plugin build and service limit):
+  --no-plugin        Force the no-plugin Linux build
+  --auto-plugin      Restore automatic platform-based build selection
+  --gomemlimit=off   Remove the installer-set memory limit
+  --gomemlimit=SIZE  Set the Go runtime soft memory limit for the systemd user service
+                     M/MB/MiB mean MiB; G/GB/GiB mean GiB (case-insensitive)
+
 Description:
   This Linux-specific script installs, upgrades, or removes CLIProxyAPI.
   It can be run from anywhere and automatically detects your Linux architecture.
@@ -1168,6 +1211,7 @@ Supported Platforms:
 
 Examples:
   $SCRIPT_NAME              # Install or upgrade
+  $SCRIPT_NAME upgrade --no-plugin --gomemlimit=400MiB
   $SCRIPT_NAME status       # Show current status
   $SCRIPT_NAME auth         # Show authentication info
   $SCRIPT_NAME check-config # Check configuration
